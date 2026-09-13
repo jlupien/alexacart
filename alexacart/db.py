@@ -1,15 +1,65 @@
 import logging
+import sqlite3
+import time
 
-from sqlalchemy import create_engine, inspect, text
+from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import NullPool
 
 from alexacart.config import settings
 from alexacart.models import Base
 
 logger = logging.getLogger(__name__)
 
-engine = create_engine(settings.database_url, echo=False)
+# The DB file lives in a Dropbox-synced folder (to share it between machines).
+# Dropbox's macOS File Provider layer occasionally denies a write for a
+# moment even with nothing actively syncing, which SQLite surfaces as
+# "attempt to write a readonly database". If that denial is in effect at the
+# exact moment a connection is first opened, SQLite silently falls back to
+# opening it read-only (no exception -- it just can't write for the rest of
+# that connection's life). NullPool means we never reuse a connection across
+# requests, so a connection that got unlucky like that is used once and
+# discarded, rather than poisoning every write until the app is restarted.
+engine = create_engine(settings.database_url, echo=False, poolclass=NullPool)
 SessionLocal = sessionmaker(bind=engine)
+
+# For the more common case -- the connection opened fine, but a write mid-
+# session hits a transient denial -- retry the exact statement here, below
+# SQLAlchemy's ORM layer. Nothing has been flushed/committed yet at this
+# point, so there's no session state that a retry could lose.
+_READONLY_RETRY_ATTEMPTS = 6
+
+
+def _retry_transient_readonly(run):
+    for attempt in range(1, _READONLY_RETRY_ATTEMPTS + 1):
+        try:
+            return run()
+        except sqlite3.OperationalError as e:
+            if "readonly database" not in str(e).lower() or attempt == _READONLY_RETRY_ATTEMPTS:
+                raise
+            logger.warning(
+                "DB write hit a transient readonly error (attempt %d/%d), retrying: %s",
+                attempt, _READONLY_RETRY_ATTEMPTS, e,
+            )
+            time.sleep(0.3 * attempt)
+
+
+@event.listens_for(engine, "do_execute")
+def _do_execute(cursor, statement, parameters, context):
+    _retry_transient_readonly(lambda: cursor.execute(statement, parameters))
+    return True
+
+
+@event.listens_for(engine, "do_execute_no_params")
+def _do_execute_no_params(cursor, statement, context):
+    _retry_transient_readonly(lambda: cursor.execute(statement))
+    return True
+
+
+@event.listens_for(engine, "do_executemany")
+def _do_executemany(cursor, statement, parameters, context):
+    _retry_transient_readonly(lambda: cursor.executemany(statement, parameters))
+    return True
 
 
 def init_db() -> None:

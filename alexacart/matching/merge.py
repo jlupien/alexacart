@@ -142,3 +142,51 @@ def delete_dismissals_for_item(db: Session, item_id: int) -> None:
     db.query(DuplicateDismissal).filter(
         or_(DuplicateDismissal.item_a_id == item_id, DuplicateDismissal.item_b_id == item_id)
     ).delete(synchronize_session=False)
+
+
+def collapse_duplicate_products(db: Session) -> int:
+    """
+    Within each grocery item, collapse preferred products that are the same
+    Instacart product (e.g. saved once with "?retailerSlug=..." and once without).
+    The best-ranked copy is kept; missing details are filled in from the others.
+    Ranks are re-compacted. Returns the number of rows removed. Does not commit.
+    """
+    products = db.query(PreferredProduct).order_by(
+        PreferredProduct.grocery_item_id, PreferredProduct.rank
+    ).all()
+    by_item: dict[int, list[PreferredProduct]] = {}
+    for p in products:
+        by_item.setdefault(p.grocery_item_id, []).append(p)
+
+    removed = 0
+    for item_products in by_item.values():
+        kept: dict[str, PreferredProduct] = {}
+        dropped: list[PreferredProduct] = []
+        for p in item_products:  # rank order, so the first copy is the best-ranked
+            k = product_key(p.product_url, p.product_name)
+            if k not in kept:
+                kept[k] = p
+                continue
+            keep = kept[k]
+            keep.brand = keep.brand or p.brand
+            keep.image_url = keep.image_url or p.image_url
+            keep.size = keep.size or p.size
+            if p.last_seen_in_stock and (
+                not keep.last_seen_in_stock or p.last_seen_in_stock > keep.last_seen_in_stock
+            ):
+                keep.last_seen_in_stock = p.last_seen_in_stock
+            dropped.append(p)
+        if not dropped:
+            continue
+        for p in dropped:
+            db.delete(p)
+        db.flush()
+        survivors = list(kept.values())
+        for i, p in enumerate(survivors, 1):
+            p.rank = -i
+        db.flush()
+        for i, p in enumerate(survivors, 1):
+            p.rank = i
+        db.flush()
+        removed += len(dropped)
+    return removed

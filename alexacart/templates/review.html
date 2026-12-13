@@ -30,4 +30,27 @@
         <button type="submit" id="commit-btn" class="btn btn-primary btn-lg">Add All to Cart</button>
     </div>
 </form>
+<script>
+(function() {
+    // A merge finished in another tab (see /order/merge-done): re-search every row
+    // that matched, or was offered, either of the merged items.
+    if (!('BroadcastChannel' in window)) return;
+    var ch = new BroadcastChannel('alexacart');
+    ch.onmessage = function(e) {
+        var msg = e.data || {};
+        if (msg.type !== 'merged') return;
+        var ids = [String(msg.merged), String(msg.removed)];
+        document.querySelectorAll('#review-form .review-row').forEach(function(row) {
+            var related = [row.dataset.groceryItemId].concat((row.dataset.similarIds || '').split(','));
+            if (!related.some(function(id) { return ids.indexOf(id) !== -1; })) return;
+            var idx = row.id.replace('row-', '');
+            htmx.ajax('POST', '/order/rows/' + idx + '/refresh', {
+                target: '#row-' + idx,
+                swap: 'outerHTML',
+                values: {session_id: {{ session_id | tojson }}}
+            });
+        });
+    };
+})();
+</script>
 {% endblock %}

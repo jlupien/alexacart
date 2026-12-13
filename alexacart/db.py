@@ -69,6 +69,7 @@ def init_db() -> None:
     _migrate_order_log()
     _migrate_preferred_products()
     _cleanup_urlless_preferences()
+    _collapse_duplicate_products()
 
 
 def _migrate_order_log() -> None:
@@ -133,6 +134,17 @@ def _cleanup_urlless_preferences() -> None:
             len(urlless),
             len(affected_item_ids),
         )
+
+
+def _collapse_duplicate_products() -> None:
+    """Merge preferred products saved twice under one item (same Instacart product ID)."""
+    from alexacart.matching.merge import collapse_duplicate_products
+
+    with Session(engine) as db:
+        removed = collapse_duplicate_products(db)
+        if removed:
+            db.commit()
+            logger.info("Collapsed %d duplicate preferred products", removed)
 
 
 def get_db() -> Session:

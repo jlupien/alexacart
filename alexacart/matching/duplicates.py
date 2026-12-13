@@ -124,38 +124,102 @@ def _score_pair(
     return score, reasons
 
 
+class ItemIndex:
+    """Pre-normalized names and product keys for every grocery item (build once, query many)."""
+
+    def __init__(self, db: Session, include_dismissed: bool = False):
+        self.items: list[GroceryItem] = (
+            db.query(GroceryItem)
+            .options(selectinload(GroceryItem.aliases), selectinload(GroceryItem.preferred_products))
+            .order_by(GroceryItem.name)
+            .all()
+        )
+        self.by_id = {i.id: i for i in self.items}
+        self.dismissed: set[tuple[int, int]] = set()
+        if not include_dismissed:
+            self.dismissed = {(d.item_a_id, d.item_b_id) for d in db.query(DuplicateDismissal).all()}
+        self.normed: dict[int, dict[str, str]] = {}
+        # item id -> product key -> (rank, product name)
+        self.products: dict[int, dict[str, tuple[int, str]]] = {}
+        for item in self.items:
+            self.normed[item.id] = {loose_normalize(n): n for n in _names(item)}
+            prods: dict[str, tuple[int, str]] = {}
+            for p in item.preferred_products:
+                prods.setdefault(product_key(p.product_url, p.product_name), (p.rank, p.product_name))
+            self.products[item.id] = prods
+
+    def is_dismissed(self, a_id: int, b_id: int) -> bool:
+        return pair_key(a_id, b_id) in self.dismissed
+
+
 def find_duplicate_candidates(
     db: Session, include_dismissed: bool = False
 ) -> list[DuplicateCandidate]:
     """Return likely-duplicate pairs of grocery items, most likely first."""
-    items = (
-        db.query(GroceryItem)
-        .options(selectinload(GroceryItem.aliases), selectinload(GroceryItem.preferred_products))
-        .order_by(GroceryItem.name)
-        .all()
-    )
-    dismissed: set[tuple[int, int]] = set()
-    if not include_dismissed:
-        dismissed = {
-            (d.item_a_id, d.item_b_id) for d in db.query(DuplicateDismissal).all()
-        }
-
-    normed: dict[int, dict[str, str]] = {}
-    products: dict[int, dict[str, str]] = {}  # item id -> product key -> product name
-    for item in items:
-        normed[item.id] = {loose_normalize(n): n for n in _names(item)}
-        products[item.id] = {
-            product_key(p.product_url, p.product_name): p.product_name for p in item.preferred_products
-        }
+    idx = ItemIndex(db, include_dismissed=include_dismissed)
 
     candidates: list[DuplicateCandidate] = []
-    for a, b in combinations(items, 2):
-        if pair_key(a.id, b.id) in dismissed:
+    for a, b in combinations(idx.items, 2):
+        if idx.is_dismissed(a.id, b.id):
             continue
-        shared = [products[a.id][k] for k in products[a.id].keys() & products[b.id].keys()]
-        score, reasons = _score_pair(normed[a.id], normed[b.id], shared)
+        pa, pb = idx.products[a.id], idx.products[b.id]
+        shared = [pa[k][1] for k in pa.keys() & pb.keys()]
+        score, reasons = _score_pair(idx.normed[a.id], idx.normed[b.id], shared)
         if score > 0:
             candidates.append(DuplicateCandidate(item_a=a, item_b=b, score=score, reasons=reasons))
 
     candidates.sort(key=lambda c: (-c.score, c.item_a.name, c.item_b.name))
     return candidates
+
+
+@dataclass
+class SimilarItem:
+    item: GroceryItem
+    score: float
+    reasons: list[str] = field(default_factory=list)
+
+
+def find_similar_items(
+    idx: ItemIndex,
+    texts: list[str],
+    item_id: int | None = None,
+    result_product_keys: list[str] | None = None,
+    limit: int = 3,
+) -> list[SimilarItem]:
+    """
+    Saved grocery items that look like the same thing as an order row.
+
+    - `texts`: the Alexa list text(s) for the row.
+    - `item_id`: the grocery item the row already matched, if any. Its names and
+      saved products are compared too, and it (plus dismissed pairs) is excluded.
+    - `result_product_keys`: product keys of the row's top Instacart search
+      results; one matching another item's saved product is a strong hint.
+    """
+    names = {loose_normalize(t): t for t in texts if t.strip()}
+    own_products: dict[str, tuple[int, str]] = {}
+    if item_id is not None and item_id in idx.by_id:
+        names = {**idx.normed[item_id], **names}
+        own_products = idx.products[item_id]
+
+    out: list[SimilarItem] = []
+    for other in idx.items:
+        if other.id == item_id:
+            continue
+        if item_id is not None and idx.is_dismissed(item_id, other.id):
+            continue
+        theirs = idx.products[other.id]
+        shared = [theirs[k][1] for k in own_products.keys() & theirs.keys()]
+        score, reasons = _score_pair(names, idx.normed[other.id], shared)
+        if result_product_keys and not shared:
+            for pos, k in enumerate(result_product_keys[:3]):
+                if k in theirs:
+                    rank, pname = theirs[k]
+                    which = "Top search result" if pos == 0 else f"Search result #{pos + 1}"
+                    reasons.insert(0, f'{which} is your saved #{rank} for "{other.name}": {pname}')
+                    score += 3.0 if pos == 0 else 2.0
+                    break
+        if score > 0:
+            out.append(SimilarItem(item=other, score=score, reasons=reasons))
+
+    out.sort(key=lambda s: (-s.score, s.item.name))
+    return out[:limit]

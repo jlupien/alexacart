@@ -146,3 +146,46 @@ def test_find_duplicates_and_dismissal(db):
     found = names(find_duplicate_candidates(db))
     assert frozenset(("pepperoni bagel bites", "cheese bagel bites")) not in found
     assert len(found) == 2
+
+
+def test_add_preferred_product_dedups_by_product_id(db):
+    from alexacart.matching.matcher import make_product_top_choice
+
+    item = _item(db, "cider")
+    add_preferred_product(db, item.id, "Wegmans Apple Cider", product_url="https://www.instacart.com/products/5-cider")
+    add_preferred_product(db, item.id, "Other", product_url=_url(6))
+    # Same product, different URL suffix + renamed: must update, not duplicate
+    add_preferred_product(db, item.id, "Wegmans Cider, Apple", product_url="https://www.instacart.com/products/5-cider?retailerSlug=wegmans", size="1 gal")
+    assert _ranked(db, item.id) == [(1, "Wegmans Cider, Apple"), (2, "Other")]
+    make_product_top_choice(db, item.id, "Renamed Other", product_url=_url(6) + "&x=1")
+    assert _ranked(db, item.id) == [(1, "Renamed Other"), (2, "Wegmans Cider, Apple")]
+
+
+def test_collapse_duplicate_products(db):
+    from alexacart.matching.merge import collapse_duplicate_products
+
+    item = _item(db, "cheerios")
+    other = _item(db, "other", products=[5])
+    rows = [
+        (1, "Cheerios A", "https://www.instacart.com/products/5-x", None),
+        (2, "Something", _url(7), None),
+        (3, "Cheerios B", "https://www.instacart.com/products/5-x?retailerSlug=wegmans", "18 oz"),
+    ]
+    for rank, name, url, size in rows:
+        db.add(PreferredProduct(grocery_item_id=item.id, rank=rank, product_name=name, product_url=url, size=size))
+    db.flush()
+
+    assert collapse_duplicate_products(db) == 1
+    db.commit()
+    assert _ranked(db, item.id) == [(1, "Cheerios A"), (2, "Something")]
+    kept = db.query(PreferredProduct).filter_by(grocery_item_id=item.id, rank=1).one()
+    assert kept.size == "18 oz"
+    # Same product under a *different* item is untouched
+    assert len(_ranked(db, other.id)) == 1
+    assert collapse_duplicate_products(db) == 0
+
+
+def test_add_preferred_product_insert_at_rank(db):
+    item = _item(db, "x", products=[1, 2, 3])
+    add_preferred_product(db, item.id, "New", product_url=_url(9), rank=2)
+    assert _ranked(db, item.id) == [(1, "Product 1"), (2, "New"), (3, "Product 2"), (4, "Product 3")]

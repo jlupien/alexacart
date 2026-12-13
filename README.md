@@ -151,7 +151,15 @@ schtasks /Delete /TN "AlexaCart" /F
 1. Click "Start Order" on the home page
 2. Chrome windows open — log into Amazon and Instacart if prompted (first time only; sessions persist across runs via nodriver Chrome profiles)
 3. The app fetches your Alexa list and searches Instacart for each item. Your preferred products are at the top, if available.
-4. Review the proposed matches — pick alternatives or paste a custom Instacart URL for the rest
+4. Review the proposed matches — pick alternatives or paste a custom Instacart URL for the rest.
+   Rows that look like a duplicate of another saved item show a yellow suggestion box:
+   - **New item** rows (e.g. "lucky charm" when you have "lucky charms" saved, or whose top
+     search result is a product you saved for another item): **Same thing — use its preferences**
+     adds the Alexa text as an alias of that item and re-searches the row with its saved products,
+     so no new duplicate item is created.
+   - **Known item** rows that look like a duplicate of another saved item: **Merge…** opens the
+     merge preview in a new tab; when you merge, the review page refreshes the affected rows.
+   - **Not the same** dismisses the suggestion (permanently, for known items).
 5. Click "Add Remaining to Cart" — live progress updates show each item being added to your cart and checked off the Alexa list
 
 ### Manage Preferences
@@ -162,6 +170,11 @@ Visit `/preferences` to:
 - Rank preferred products per item (the app tries #1 first, falls back to #2, etc.)
 - Filter the list by item name, alias, or product name
 - Merge two items ("Merge…" on any item card)
+
+The same Instacart product is never saved twice under one item: products are
+matched by Instacart product ID (so `…?retailerSlug=wegmans` and the bare URL
+are the same product, even if Instacart renamed it). Any such duplicates already
+in the database are collapsed at startup, keeping the higher-ranked copy.
 
 Visit `/preferences/duplicates` to review items that look like duplicates —
 items that share a preferred product, have the same name modulo plurals and

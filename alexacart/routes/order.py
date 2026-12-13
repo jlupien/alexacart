@@ -26,13 +26,15 @@ from sqlalchemy.orm import Session
 from alexacart.app import templates
 from alexacart.config import settings
 from alexacart.db import SessionLocal, get_db
+from alexacart.matching.duplicates import ItemIndex, find_similar_items, product_key
 from alexacart.matching.matcher import (
+    add_alias,
     add_preferred_product,
     create_grocery_item,
     find_match,
     normalize_text,
 )
-from alexacart.models import Alias, OrderLog
+from alexacart.models import Alias, GroceryItem, OrderLog
 
 logger = logging.getLogger(__name__)
 
@@ -101,6 +103,8 @@ class ProposalItem:
     in_stock: bool = True
     alternatives: list[ProductOption] = field(default_factory=list)
     extra_alexa_items: list[dict] = field(default_factory=list)
+    # Saved grocery items this row might be a duplicate of (see _attach_similar_items)
+    similar_items: list[dict] = field(default_factory=list)
     _raw_alexa_item: dict = field(default_factory=dict, repr=False)  # Raw API dict for mark_complete
 
 
@@ -625,6 +629,37 @@ async def _search_single_item(
         session.searched_count += 1
 
 
+def _attach_similar_items(proposals: list[ProposalItem]) -> None:
+    """Flag rows that look like duplicates of other saved grocery items."""
+    with SessionLocal() as db:
+        idx = ItemIndex(db)
+        for proposal in proposals:
+            texts = [proposal.alexa_text] + [e["text"] for e in proposal.extra_alexa_items]
+            result_keys = None
+            if proposal.grocery_item_id is None:
+                # Only for new items: a known item's search results are full of its own prefs
+                result_keys = [
+                    product_key(a.product_url, a.product_name)
+                    for a in proposal.alternatives
+                    if a.source == "search" and a.product_url
+                ]
+            similar = find_similar_items(
+                idx, texts, item_id=proposal.grocery_item_id, result_product_keys=result_keys,
+            )
+            proposal.similar_items = [
+                {
+                    "id": s.item.id,
+                    "name": s.item.name,
+                    "likely": s.score >= 3,
+                    "reasons": s.reasons,
+                    "top_product": s.item.preferred_products[0].product_name if s.item.preferred_products else None,
+                    "top_image": s.item.preferred_products[0].image_url if s.item.preferred_products else None,
+                    "product_count": len(s.item.preferred_products),
+                }
+                for s in similar
+            ]
+
+
 async def _search_items(session: OrderSession, client):
     """Search Instacart for each item in the session — in parallel via API."""
     session.status = OrderStatus.SEARCHING
@@ -644,6 +679,11 @@ async def _search_items(session: OrderSession, client):
         for i, result in enumerate(results):
             if isinstance(result, Exception):
                 logger.error("Parallel search task %d failed: %s", i, result)
+
+        try:
+            _attach_similar_items(session.proposals)
+        except Exception:
+            logger.exception("Duplicate suggestion lookup failed")
 
         session.status = OrderStatus.READY
 
@@ -755,6 +795,106 @@ async def review_page(request: Request, session_id: str):
             "proposals": session.proposals,
             "instacart_store": settings.instacart_store.lower(),
         },
+    )
+
+
+def _find_proposal(session: OrderSession, index: int) -> ProposalItem | None:
+    return next((p for p in session.proposals if p.index == index), None)
+
+
+async def _research_row(session: OrderSession, proposal: ProposalItem) -> None:
+    """Reset a row and run its Instacart search again (picks up alias/merge changes)."""
+    from alexacart.instacart.auth import ensure_valid_session
+    from alexacart.instacart.client import InstacartClient
+
+    client = session.instacart_client
+    if client is None:
+        client = InstacartClient(await ensure_valid_session())
+        await client.init_session()
+        session.instacart_client = client
+
+    for attr in ("grocery_item_id", "grocery_item_name", "product_name", "product_url",
+                 "brand", "price", "image_url", "item_id", "size"):
+        setattr(proposal, attr, None)
+    proposal.alternatives = []
+    proposal.in_stock = True
+    proposal.status, proposal.status_class = "Pending", "new"
+    await _search_single_item(session, proposal, client)
+    _attach_similar_items([proposal])
+
+
+def _render_row(request: Request, proposal: ProposalItem) -> HTMLResponse:
+    return HTMLResponse(
+        templates.get_template("partials/review_row.html").render(
+            {"request": request, "item": proposal, "instacart_store": settings.instacart_store.lower()}
+        )
+    )
+
+
+def _row_error(index: int, message: str) -> HTMLResponse:
+    # Retarget into the row's error slot instead of replacing the whole <tr>
+    return HTMLResponse(
+        f'<div class="status-message status-error">{html_escape(message)}</div>',
+        headers={"HX-Retarget": f"#row-err-{index}", "HX-Reswap": "innerHTML"},
+    )
+
+
+@router.post("/rows/{index}/link")
+async def link_row_to_item(
+    request: Request,
+    index: int,
+    session_id: str = Form(...),
+    grocery_item_id: int = Form(...),
+):
+    """
+    "Same thing": make this row's Alexa text(s) aliases of an existing grocery
+    item, then re-search the row so it uses that item's saved preferences.
+    """
+    session = _sessions.get(session_id)
+    proposal = _find_proposal(session, index) if session else None
+    if not proposal:
+        return _row_error(index, "Order session expired. Please start a new order.")
+
+    with SessionLocal() as db:
+        if not db.get(GroceryItem, grocery_item_id):
+            return _row_error(index, "That saved item no longer exists.")
+        texts = [proposal.alexa_text] + [e["text"] for e in proposal.extra_alexa_items]
+        for text in texts:
+            try:
+                add_alias(db, grocery_item_id, text)
+            except ValueError:
+                # Already an alias of a different item; leave it alone
+                logger.info("Not re-pointing alias '%s': belongs to another item", text)
+        db.commit()
+
+    try:
+        await _research_row(session, proposal)
+    except Exception as e:
+        logger.exception("Row re-search failed")
+        return _row_error(index, f"Linked, but re-searching failed: {e}")
+    return _render_row(request, proposal)
+
+
+@router.post("/rows/{index}/refresh")
+async def refresh_row(request: Request, index: int, session_id: str = Form(...)):
+    """Re-run a row's search (e.g. after merging its item in another tab)."""
+    session = _sessions.get(session_id)
+    proposal = _find_proposal(session, index) if session else None
+    if not proposal:
+        return _row_error(index, "Order session expired. Please start a new order.")
+    try:
+        await _research_row(session, proposal)
+    except Exception as e:
+        logger.exception("Row refresh failed")
+        return _row_error(index, f"Refresh failed: {e}")
+    return _render_row(request, proposal)
+
+
+@router.get("/merge-done")
+async def merge_done(request: Request, merged: int = Query(0), removed: int = Query(0)):
+    """Landing page for a merge started from the review page (opened in its own tab)."""
+    return templates.TemplateResponse(
+        "merge_done.html", {"request": request, "merged": merged, "removed": removed}
     )
 
 
@@ -894,6 +1034,21 @@ async def commit_order(request: Request):
     )
 
 
+def _resolve_grocery_item_id(grocery_item_id: str, alexa_text: str) -> str:
+    """
+    The row's grocery item may have been merged away (or linked) since the
+    search ran. Fall back to the alias lookup so we never write preferences
+    for an item that no longer exists.
+    """
+    with SessionLocal() as db:
+        if grocery_item_id and db.get(GroceryItem, int(grocery_item_id)):
+            return grocery_item_id
+        match = find_match(db, alexa_text) if alexa_text else None
+        if match and match.grocery_item_id:
+            return str(match.grocery_item_id)
+    return ""
+
+
 async def _commit_single_item(
     session: OrderSession,
     idx: int,
@@ -907,7 +1062,7 @@ async def _commit_single_item(
     """Add a single item to Instacart cart and check off Alexa list."""
     product_name = data.get("product_name", "")
     alexa_text = data.get("alexa_text", "")
-    grocery_item_id = data.get("grocery_item_id", "")
+    grocery_item_id = _resolve_grocery_item_id(data.get("grocery_item_id", ""), alexa_text)
     item_id = data.get("item_id", "")
 
     if data.get("skip") == "1":

@@ -438,4 +438,6 @@ async def do_merge(
     dest = _safe_next(next)
     if dest.rstrip("/") == "/preferences":
         dest = f"/preferences/?merged={keep.id}#pref-{keep.id}"
+    elif dest.startswith("/order/merge-done"):
+        dest = f"/order/merge-done?merged={keep.id}&removed={remove_id}"
     return RedirectResponse(dest, status_code=303)

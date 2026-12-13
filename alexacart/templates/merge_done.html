@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+
+{% block title %}AlexaCart - Merged{% endblock %}
+
+{% block content %}
+<div class="status-message status-success">Merged. Your order review has been updated.</div>
+<p>You can close this tab and go back to your order.</p>
+<script>
+(function() {
+    // Tell the open review page(s) which grocery items changed so they refresh those rows
+    try {
+        var ch = new BroadcastChannel('alexacart');
+        ch.postMessage({type: 'merged', merged: {{ merged | int }}, removed: {{ removed | int }}});
+        ch.close();
+    } catch (e) {}
+    setTimeout(function() { window.close(); }, 1200);
+})();
+</script>
+{% endblock %}

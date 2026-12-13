@@ -1,4 +1,6 @@
-<tr id="row-{{ item.index }}" class="review-row">
+<tr id="row-{{ item.index }}" class="review-row"
+    data-grocery-item-id="{{ item.grocery_item_id or '' }}"
+    data-similar-ids="{{ item.similar_items | map(attribute='id') | join(',') }}">
     <td class="alexa-text">
         <a href="https://www.instacart.com/store/{{ instacart_store | lower }}/search/{{ item.alexa_text | urlencode }}" target="_blank">{{ item.alexa_text }}</a>
         {% if item.extra_alexa_items %}
@@ -6,6 +8,61 @@
             {% for extra in item.extra_alexa_items %}<span class="dedup-extra-item">{{ extra.text }}</span>
             {% endfor %}
         </span>
+        {% endif %}
+        {% if item.similar_items %}
+        <div class="similar-box">
+            <div class="similar-title">
+                {% if item.grocery_item_id %}Possible duplicate of another saved item{% else %}Maybe the same as a saved item?{% endif %}
+            </div>
+            {% for s in item.similar_items %}
+            <div class="similar-item" id="similar-{{ item.index }}-{{ s.id }}">
+                <div>
+                    <strong>{{ s.name }}</strong>
+                    <span class="badge {{ 'badge-substituted' if s.likely else 'badge-new' }}">{{ 'Likely' if s.likely else 'Possible' }}</span>
+                </div>
+                <div class="similar-reason">{{ s.reasons | join(' · ') }}</div>
+                {% if s.top_product %}
+                <div class="similar-top">
+                    {% if s.top_image %}<img src="{{ s.top_image }}" alt="" class="mini-thumb">{% endif %}
+                    <span>#1: {{ s.top_product }}{% if s.product_count > 1 %} <span class="muted">(+{{ s.product_count - 1 }} more)</span>{% endif %}</span>
+                </div>
+                {% endif %}
+                <div class="similar-actions">
+                    {% if item.grocery_item_id %}
+                    <a class="btn btn-xs btn-primary" target="_blank"
+                       href="/preferences/merge?a={{ item.grocery_item_id }}&b={{ s.id }}&next=/order/merge-done"
+                       title="Opens the merge preview in a new tab; this row refreshes when you're done">Merge&hellip;</a>
+                    <button type="button" class="btn btn-xs btn-outline"
+                            hx-post="/preferences/duplicates/dismiss"
+                            hx-vals='{"a_id": {{ item.grocery_item_id }}, "b_id": {{ s.id }}}'
+                            hx-target="#similar-{{ item.index }}-{{ s.id }}"
+                            hx-swap="outerHTML">Not the same</button>
+                    {% else %}
+                    <button type="button" class="btn btn-xs btn-primary"
+                            hx-post="/order/rows/{{ item.index }}/link"
+                            hx-vals='{"grocery_item_id": {{ s.id }}}'
+                            hx-target="#row-{{ item.index }}"
+                            hx-swap="outerHTML"
+                            hx-indicator="#row-spinner-{{ item.index }}"
+                            hx-disabled-elt="this"
+                            title="Adds &quot;{{ item.alexa_text }}&quot; as an alias of &quot;{{ s.name }}&quot; and re-searches using its saved products">Same thing &mdash; use its preferences</button>
+                    <button type="button" class="btn btn-xs btn-outline"
+                            onclick="this.closest('.similar-item').remove()">Not the same</button>
+                    {% endif %}
+                </div>
+            </div>
+            {% endfor %}
+            {% if item.grocery_item_id %}
+            <button type="button" class="btn btn-xs btn-outline similar-refresh"
+                    hx-post="/order/rows/{{ item.index }}/refresh"
+                    hx-target="#row-{{ item.index }}"
+                    hx-swap="outerHTML"
+                    hx-indicator="#row-spinner-{{ item.index }}"
+                    title="Re-run this row's search (picks up merges done in another tab)">&#8635; Refresh row</button>
+            {% endif %}
+            <span id="row-spinner-{{ item.index }}" class="htmx-indicator">Re-searching&hellip;</span>
+            <div id="row-err-{{ item.index }}"></div>
+        </div>
         {% endif %}
     </td>
     <td class="product-cell">

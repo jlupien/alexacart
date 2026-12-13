@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 
 from sqlalchemy.orm import Session
 
+from alexacart.matching.duplicates import product_key
 from alexacart.models import Alias, GroceryItem, PreferredProduct
 
 logger = logging.getLogger(__name__)
@@ -105,6 +106,32 @@ def add_alias(db: Session, grocery_item_id: int, alias_text: str) -> Alias:
     return alias
 
 
+def find_existing_product(
+    db: Session, grocery_item_id: int, product_url: str | None, product_name: str | None
+) -> PreferredProduct | None:
+    """
+    Find a grocery item's saved product that is the same Instacart product.
+
+    Matches on Instacart product ID (so "...?retailerSlug=wegmans" and the bare
+    URL are the same product, even if Instacart renamed it in between), then
+    falls back to exact product name.
+    """
+    products = (
+        db.query(PreferredProduct)
+        .filter(PreferredProduct.grocery_item_id == grocery_item_id)
+        .order_by(PreferredProduct.rank)
+        .all()
+    )
+    key = product_key(product_url, product_name)
+    for p in products:
+        if product_key(p.product_url, p.product_name) == key:
+            return p
+    for p in products:
+        if product_name and p.product_name == product_name:
+            return p
+    return None
+
+
 def add_preferred_product(
     db: Session,
     grocery_item_id: int,
@@ -121,24 +148,7 @@ def add_preferred_product(
     If rank is None, append at the end.
     If rank is specified, shift existing products down.
     """
-    # Deduplicate by URL first, then by name
-    existing = (
-        db.query(PreferredProduct)
-        .filter(
-            PreferredProduct.grocery_item_id == grocery_item_id,
-            PreferredProduct.product_url == product_url,
-        )
-        .first()
-    )
-    if not existing:
-        existing = (
-            db.query(PreferredProduct)
-            .filter(
-                PreferredProduct.grocery_item_id == grocery_item_id,
-                PreferredProduct.product_name == product_name,
-            )
-            .first()
-        )
+    existing = find_existing_product(db, grocery_item_id, product_url, product_name)
     if existing:
         existing.product_name = product_name
         if brand:
@@ -170,8 +180,13 @@ def add_preferred_product(
         .order_by(PreferredProduct.rank.desc())
         .all()
     )
+    # Park on negative ranks first so the (grocery_item_id, rank) unique
+    # constraint can't trip on whatever order the UPDATEs are flushed in.
     for p in existing_at_rank:
-        p.rank += 1
+        p.rank = -p.rank - 1
+    db.flush()
+    for p in existing_at_rank:
+        p.rank = -p.rank
 
     product = PreferredProduct(
         grocery_item_id=grocery_item_id,
@@ -223,24 +238,7 @@ def make_product_top_choice(db: Session, grocery_item_id: int, product_name: str
     If it already exists, move it to rank 1. Otherwise, add it at rank 1.
     Used when the user corrects a proposal during order review.
     """
-    # Match by URL first, then by name
-    existing = (
-        db.query(PreferredProduct)
-        .filter(
-            PreferredProduct.grocery_item_id == grocery_item_id,
-            PreferredProduct.product_url == product_url,
-        )
-        .first()
-    )
-    if not existing:
-        existing = (
-            db.query(PreferredProduct)
-            .filter(
-                PreferredProduct.grocery_item_id == grocery_item_id,
-                PreferredProduct.product_name == product_name,
-            )
-            .first()
-        )
+    existing = find_existing_product(db, grocery_item_id, product_url, product_name)
 
     if existing:
         # Update fields that may have changed
@@ -255,19 +253,23 @@ def make_product_top_choice(db: Session, grocery_item_id: int, product_name: str
         if existing.rank == 1:
             db.flush()
             return existing
-        # Move to rank 1: shift everything above it up
+        # Move to rank 1, shifting the others down. Park everything on negative
+        # ranks first so the (grocery_item_id, rank) unique constraint never trips.
         others = (
             db.query(PreferredProduct)
             .filter(
                 PreferredProduct.grocery_item_id == grocery_item_id,
-                PreferredProduct.rank < existing.rank,
+                PreferredProduct.id != existing.id,
             )
-            .order_by(PreferredProduct.rank.desc())
+            .order_by(PreferredProduct.rank)
             .all()
         )
-        for p in others:
-            p.rank += 1
-        existing.rank = 1
+        ordered = [existing] + others
+        for i, p in enumerate(ordered, 1):
+            p.rank = -i
+        db.flush()
+        for i, p in enumerate(ordered, 1):
+            p.rank = i
         db.flush()
         return existing
     else:

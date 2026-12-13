@@ -1146,3 +1146,10 @@ main {
 .similar-refresh {
     margin-top: 0.25rem;
 }
+
+.merge-also-named {
+    flex-basis: 100%;
+    font-size: 0.75rem;
+    color: var(--text-muted);
+    font-style: italic;
+}

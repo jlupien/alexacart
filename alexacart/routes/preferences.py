@@ -391,8 +391,20 @@ async def merge_page(
         k = product_key(p.product_url, p.product_name)
         if richness(p) > richness(by_key[k]):
             by_key[k] = p
+    # Other names the same Instacart product was saved under (Instacart renames products)
+    other_names: dict[str, list[str]] = {}
+    for p in list(keep.preferred_products) + list(other.preferred_products):
+        k = product_key(p.product_url, p.product_name)
+        if p.product_name != by_key[k].product_name and p.product_name not in other_names.get(k, []):
+            other_names.setdefault(k, []).append(p.product_name)
     rows = [
-        {"product": p, "key": k, "a_ranks": a_ranks.get(k, []), "b_ranks": b_ranks.get(k, [])}
+        {
+            "product": p,
+            "key": k,
+            "a_ranks": a_ranks.get(k, []),
+            "b_ranks": b_ranks.get(k, []),
+            "other_names": other_names.get(k, []),
+        }
         for k, p in by_key.items()
     ]
     key_by_id = {

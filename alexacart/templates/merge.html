@@ -85,7 +85,7 @@
                 <button type="button" class="btn btn-xs btn-outline" data-preset="interleave">Alternate A / B</button>
             </div>
             {% if shared_count %}
-            <p class="muted">{{ shared_count }} product{{ 's' if shared_count != 1 }} appear{{ 's' if shared_count == 1 }} in both items and {{ 'is' if shared_count == 1 else 'are' }} listed once.</p>
+            <p class="muted">{{ shared_count }} product{{ 's' if shared_count != 1 }} {{ 'is' if shared_count == 1 else 'are' }} saved in both items (same Instacart product, sometimes under a different name, since Instacart renames products) and {{ 'is' if shared_count == 1 else 'are' }} listed once.</p>
             {% endif %}
             {% if repeat_count %}
             <p class="muted">{{ repeat_count }} product{{ 's' if repeat_count != 1 }} {{ 'was' if repeat_count == 1 else 'were' }} saved more than once under the same item (same Instacart product, possibly with an older name) and {{ 'is' if repeat_count == 1 else 'are' }} listed once.</p>
@@ -105,6 +105,9 @@
                         <span class="dup-product-name">{{ p.product_name }}</span>
                         {% if p.size %}<span class="size">{{ p.size }}</span>{% endif %}
                         {% if p.product_url %}<a href="{{ p.product_url }}" target="_blank" class="product-link">link</a>{% endif %}
+                        {% for n in r.other_names %}
+                        <span class="merge-also-named">Also saved as &ldquo;{{ n }}&rdquo; (same Instacart product)</span>
+                        {% endfor %}
                     </span>
                     <span class="merge-origins">
                         {% if r.a_ranks %}<span class="origin origin-a" title="Was #{{ r.a_ranks | join(', #') }} in A">A #{{ r.a_ranks | join(', #') }}</span>{% endif %}

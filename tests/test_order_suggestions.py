@@ -150,3 +150,19 @@ def test_merge_from_order_then_refresh_and_commit_resolution(app_client, seeded)
     assert r.status_code == 200
     assert p.grocery_item_id == seeded["waffles"]
     assert p.similar_items == []
+
+
+def test_merge_page_shows_other_saved_names(app_client, seeded):
+    from alexacart.db import SessionLocal
+    from alexacart.matching.matcher import add_preferred_product, create_grocery_item
+
+    with SessionLocal() as db:
+        a = create_grocery_item(db, "core power elite protein shakes")
+        add_preferred_product(db, a.id, "Core Power Chocolate 42g", product_url=_url(19755998))
+        b = create_grocery_item(db, "chocolate protein drinks")
+        add_preferred_product(db, b.id, "Core Power Chocolate Milk Shake", product_url=_url(19755998))
+        db.commit()
+        a_id, b_id = a.id, b.id
+    html = app_client.get(f"/preferences/merge?a={a_id}&b={b_id}").text
+    assert "Also saved as &ldquo;Core Power Chocolate Milk Shake&rdquo;" in html
+    assert "saved in both items" in html

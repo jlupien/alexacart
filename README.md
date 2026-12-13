@@ -160,7 +160,24 @@ Visit `/preferences` to:
 
 - Add grocery items with aliases (e.g., "skim milk" = "fat free milk")
 - Rank preferred products per item (the app tries #1 first, falls back to #2, etc.)
-- Merge duplicate items
+- Filter the list by item name, alias, or product name
+- Merge two items ("Merge…" on any item card)
+
+Visit `/preferences/duplicates` to review items that look like duplicates —
+items that share a preferred product, have the same name modulo plurals and
+punctuation ("lucky charm" / "lucky charms"), near-identical spellings
+("lesser" / "lester eagle popcorn"), or one name contained in the other.
+For each pair you can:
+
+- **Merge…** — opens a side-by-side preview showing both items' current
+  rankings and an editable merged ranking. Each product is tagged with where it
+  came from (e.g. `A #2`, `B #1`); reorder by dragging or with the arrows, drop
+  products you don't want, or start from a preset (A's order first, B's order
+  first, alternate). Products in both items are listed once. Nothing changes
+  until you click **Merge**. The removed item's name and aliases become aliases
+  of the kept item, and its order history is re-pointed.
+- **Not duplicates** — hides the pair permanently (undo from the
+  "Marked as not duplicates" list at the bottom of the page).
 
 ### Order History
 
@@ -202,10 +219,12 @@ alexacart/
 │   │   ├── auth.py           # Cookie extraction via nodriver
 │   │   └── client.py         # Instacart GraphQL API client (httpx)
 │   ├── matching/
-│   │   └── matcher.py        # Alias resolution + preference lookup
+│   │   ├── matcher.py        # Alias resolution + preference lookup
+│   │   ├── duplicates.py     # Possible-duplicate detection
+│   │   └── merge.py          # Merging two grocery items
 │   ├── routes/
 │   │   ├── order.py          # Order flow endpoints
-│   │   ├── preferences.py    # Preference CRUD
+│   │   ├── preferences.py    # Preference CRUD, duplicates, merge
 │   │   └── settings.py       # Settings + server shutdown
 │   ├── templates/            # Jinja2 templates
 │   └── static/               # CSS + JS

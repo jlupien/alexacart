@@ -758,3 +758,341 @@ main {
     background: #fef3c7;
     color: var(--text);
 }
+
+/* Preferences: filter + header actions */
+.pref-filter-bar {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    margin-bottom: 1rem;
+}
+
+.pref-filter-bar input {
+    flex: 1;
+    max-width: 420px;
+    padding: 0.5rem 0.75rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    font-size: 0.9rem;
+}
+
+.dup-link {
+    margin-left: 0.5rem;
+}
+
+.count-pill {
+    display: inline-block;
+    min-width: 1.4rem;
+    padding: 0 0.4rem;
+    border-radius: 999px;
+    background: var(--warning);
+    color: white;
+    font-size: 0.75rem;
+    font-weight: 700;
+    text-align: center;
+}
+
+.pref-header-actions {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.5rem;
+}
+
+.merge-with summary {
+    list-style: none;
+}
+
+.merge-with summary::-webkit-details-marker {
+    display: none;
+}
+
+.merge-with[open] {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.merge-with-form {
+    margin-top: 0;
+}
+
+.merge-with-form input[type="text"] {
+    width: 220px;
+}
+
+.preference-card.just-merged {
+    border-color: var(--success);
+    box-shadow: 0 0 0 3px #bbf7d0;
+}
+
+/* Possible duplicates page */
+.dup-card-header {
+    display: flex;
+    align-items: baseline;
+    gap: 0.75rem;
+    margin-bottom: 0.75rem;
+}
+
+.dup-reasons {
+    font-size: 0.85rem;
+    color: var(--text-muted);
+}
+
+.dup-pair {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 1rem;
+}
+
+@media (max-width: 768px) {
+    .dup-pair,
+    .merge-before-grid {
+        grid-template-columns: 1fr;
+    }
+}
+
+.dup-item {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 0.75rem;
+}
+
+.dup-item-name {
+    font-weight: 600;
+}
+
+.dup-item-aliases {
+    font-size: 0.8rem;
+    margin-bottom: 0.25rem;
+}
+
+.dup-products {
+    list-style: none;
+    padding: 0;
+    margin-top: 0.375rem;
+}
+
+.dup-products li {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    font-size: 0.85rem;
+    padding: 0.15rem 0;
+}
+
+.dup-product-name {
+    margin-right: 0.25rem;
+}
+
+.mini-rank {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: var(--border);
+    font-size: 0.7rem;
+    font-weight: 700;
+    flex-shrink: 0;
+}
+
+.mini-thumb {
+    width: 28px;
+    height: 28px;
+    object-fit: contain;
+    border-radius: 4px;
+    flex-shrink: 0;
+}
+
+.dup-actions {
+    display: flex;
+    gap: 0.5rem;
+    margin-top: 0.75rem;
+}
+
+.dismissed-section {
+    margin-top: 2rem;
+}
+
+.dismissed-section summary {
+    cursor: pointer;
+    color: var(--text-muted);
+    font-size: 0.9rem;
+}
+
+.dismissed-list {
+    list-style: none;
+    padding: 0;
+    margin-top: 0.5rem;
+}
+
+.dismissed-list li {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.25rem 0;
+    font-size: 0.875rem;
+}
+
+/* Merge page */
+.merge-step {
+    font-size: 1.1rem;
+    margin: 1.5rem 0 0.75rem;
+}
+
+.merge-before-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 1rem;
+}
+
+.merge-before h3 {
+    font-size: 1.05rem;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.merge-aliases {
+    font-size: 0.8rem;
+    margin-bottom: 0.5rem;
+}
+
+.merge-before-a { border-top: 3px solid #7c3aed; }
+.merge-before-b { border-top: 3px solid #0891b2; }
+
+.origin {
+    display: inline-block;
+    padding: 0 0.4rem;
+    border-radius: 4px;
+    font-size: 0.7rem;
+    font-weight: 700;
+    white-space: nowrap;
+}
+
+.origin-a { background: #ede9fe; color: #5b21b6; }
+.origin-b { background: #cffafe; color: #155e75; }
+
+.merge-section-first {
+    margin-top: 0;
+    padding-top: 0;
+    border-top: none;
+}
+
+.merge-name-option {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.25rem 0;
+    cursor: pointer;
+}
+
+.merge-presets {
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+    flex-wrap: wrap;
+    margin-bottom: 0.5rem;
+    font-size: 0.85rem;
+}
+
+.merge-list {
+    list-style: none;
+    padding: 0;
+    margin-top: 0.5rem;
+}
+
+.merge-row {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.4rem 0.5rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    margin-bottom: 0.375rem;
+    background: var(--surface);
+    font-size: 0.875rem;
+    transition: background 0.1s, border-color 0.1s;
+}
+
+.merge-list-static .merge-row {
+    padding: 0.25rem 0.5rem;
+}
+
+.merge-row.linked {
+    border-color: var(--primary);
+    background: #eff6ff;
+}
+
+.merge-row.dragging {
+    opacity: 0.4;
+}
+
+.drag-handle {
+    cursor: grab;
+    color: var(--text-muted);
+    letter-spacing: -0.3em;
+    padding-right: 0.3em;
+    user-select: none;
+}
+
+.merge-row-text {
+    flex: 1;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 0.4rem;
+}
+
+.merge-origins {
+    display: flex;
+    gap: 0.25rem;
+}
+
+.merge-row-controls {
+    display: flex;
+    gap: 0.25rem;
+}
+
+#merge-order .merge-restore,
+.merge-removed .merge-remove,
+.merge-removed [data-move="up"],
+.merge-removed [data-move="down"],
+.merge-removed .drag-handle {
+    display: none;
+}
+
+.merge-removed .merge-row {
+    opacity: 0.6;
+    border-style: dashed;
+}
+
+.merge-removed .merge-rank {
+    display: none;
+}
+
+.merge-removed-title {
+    margin-top: 1rem;
+    color: var(--danger) !important;
+}
+
+.merge-submit {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    margin-top: 1rem;
+    flex-wrap: wrap;
+}
+
+.merge-summary {
+    font-weight: 500;
+}
+
+.merge-submit > div {
+    display: flex;
+    gap: 0.5rem;
+    align-items: center;
+}

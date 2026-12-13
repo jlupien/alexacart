@@ -1,6 +1,17 @@
-<div class="card preference-card" id="pref-{{ item.id }}">
+<div class="card preference-card" id="pref-{{ item.id }}"
+     data-search="{{ ([item.name] + item.aliases | map(attribute='alias') | list + item.preferred_products | map(attribute='product_name') | list) | join(' ') | lower }}">
     <div class="pref-header">
         <h3><a href="https://www.instacart.com/store/{{ instacart_store | lower }}/search/{{ item.name | urlencode }}" target="_blank">{{ item.name }}</a></h3>
+        <div class="pref-header-actions">
+        <details class="merge-with">
+            <summary class="btn btn-sm btn-outline">Merge&hellip;</summary>
+            <form class="inline-form merge-with-form" action="/preferences/merge" method="get">
+                <input type="hidden" name="a" value="{{ item.id }}">
+                <input type="hidden" name="next" value="/preferences/">
+                <input type="text" name="b" list="all-items-datalist" placeholder="Merge with which item?" required autocomplete="off">
+                <button type="submit" class="btn btn-sm btn-primary">Preview</button>
+            </form>
+        </details>
         <button
             class="btn btn-sm btn-danger"
             hx-delete="/preferences/items/{{ item.id }}"
@@ -8,6 +19,7 @@
             hx-swap="outerHTML"
             hx-confirm="Delete '{{ item.name }}' and all its aliases/products?"
         >Delete</button>
+        </div>
     </div>
 
     <div class="pref-section">

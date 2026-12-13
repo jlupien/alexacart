@@ -54,6 +54,19 @@ class PreferredProduct(Base):
     __table_args__ = (UniqueConstraint("grocery_item_id", "rank"),)
 
 
+class DuplicateDismissal(Base):
+    """A pair of grocery items the user said are NOT duplicates (item_a_id < item_b_id)."""
+
+    __tablename__ = "duplicate_dismissals"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    item_a_id: Mapped[int] = mapped_column(Integer, ForeignKey("grocery_items.id"), nullable=False)
+    item_b_id: Mapped[int] = mapped_column(Integer, ForeignKey("grocery_items.id"), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(UTC))
+
+    __table_args__ = (UniqueConstraint("item_a_id", "item_b_id"),)
+
+
 class OrderLog(Base):
     __tablename__ = "order_log"
 

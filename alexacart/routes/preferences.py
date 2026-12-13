@@ -1,19 +1,28 @@
+import html
 import logging
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends, Form, Request
-from fastapi.responses import HTMLResponse
+from fastapi import APIRouter, Depends, Form, Query, Request
+from fastapi.responses import HTMLResponse, RedirectResponse
 from sqlalchemy.orm import Session, selectinload
 
 from alexacart.app import templates
 from alexacart.db import get_db
+from alexacart.matching.duplicates import find_duplicate_candidates, pair_key, product_key
 from alexacart.matching.matcher import (
     add_alias,
     add_preferred_product,
     create_grocery_item,
+    normalize_text,
     promote_product,
 )
-from alexacart.models import Alias, GroceryItem, PreferredProduct
+from alexacart.matching.merge import (
+    MergeError,
+    default_merge_order,
+    delete_dismissals_for_item,
+    merge_grocery_items,
+)
+from alexacart.models import Alias, DuplicateDismissal, GroceryItem, PreferredProduct
 
 logger = logging.getLogger(__name__)
 
@@ -46,8 +55,15 @@ async def preferences_page(request: Request, db: Session = Depends(get_db)):
         .order_by(GroceryItem.name)
         .all()
     )
+    duplicate_count = len(find_duplicate_candidates(db))
     return templates.TemplateResponse(
-        "preferences.html", {"request": request, "items": items}
+        "preferences.html",
+        {
+            "request": request,
+            "items": items,
+            "duplicate_count": duplicate_count,
+            "merged_id": request.query_params.get("merged"),
+        },
     )
 
 
@@ -135,6 +151,7 @@ async def delete_item(item_id: int, db: Session = Depends(get_db)):
     """Delete a grocery item and all its aliases/products."""
     item = db.get(GroceryItem, item_id)
     if item:
+        delete_dismissals_for_item(db, item_id)
         db.delete(item)
         db.commit()
     return HTMLResponse("")
@@ -251,47 +268,174 @@ async def delete_product(request: Request, product_id: int, db: Session = Depend
     return HTMLResponse("")
 
 
-@router.post("/items/merge", response_class=HTMLResponse)
-async def merge_items(
+# ---------------------------------------------------------------------------
+# Duplicate detection + merging
+# ---------------------------------------------------------------------------
+
+
+def _safe_next(next_url: str | None, default: str = "/preferences/") -> str:
+    """Only allow local redirects."""
+    if next_url and next_url.startswith("/") and not next_url.startswith("//"):
+        return next_url
+    return default
+
+
+def _resolve_item(db: Session, ref: str | None) -> GroceryItem | None:
+    """Find a grocery item by id, exact name, or alias."""
+    if not ref:
+        return None
+    ref = ref.strip()
+    if ref.isdigit():
+        item = db.get(GroceryItem, int(ref))
+        if item:
+            return item
+    normalized = normalize_text(ref)
+    item = db.query(GroceryItem).filter(GroceryItem.name == normalized).first()
+    if item:
+        return item
+    alias = db.query(Alias).filter(Alias.alias == normalized).first()
+    return alias.grocery_item if alias else None
+
+
+@router.get("/duplicates")
+async def duplicates_page(request: Request, db: Session = Depends(get_db)):
+    candidates = find_duplicate_candidates(db)
+    dismissals = db.query(DuplicateDismissal).order_by(DuplicateDismissal.created_at.desc()).all()
+    names = {i.id: i.name for i in db.query(GroceryItem).all()}
+    dismissed = [
+        {"id": d.id, "a": names[d.item_a_id], "b": names[d.item_b_id]}
+        for d in dismissals
+        # skip pairs whose item was deleted elsewhere (e.g. by an older app version sharing the DB)
+        if d.item_a_id in names and d.item_b_id in names
+    ]
+    return templates.TemplateResponse(
+        "duplicates.html",
+        {"request": request, "candidates": candidates, "dismissed": dismissed},
+    )
+
+
+@router.post("/duplicates/dismiss", response_class=HTMLResponse)
+async def dismiss_duplicate(
+    a_id: int = Form(...), b_id: int = Form(...), db: Session = Depends(get_db)
+):
+    """Mark two items as definitely NOT duplicates so they stop being suggested."""
+    a, b = pair_key(a_id, b_id)
+    exists = db.query(DuplicateDismissal).filter_by(item_a_id=a, item_b_id=b).first()
+    if not exists and a != b and db.get(GroceryItem, a) and db.get(GroceryItem, b):
+        db.add(DuplicateDismissal(item_a_id=a, item_b_id=b))
+        db.commit()
+    return HTMLResponse("")
+
+
+@router.delete("/duplicates/dismissals/{dismissal_id}", response_class=HTMLResponse)
+async def undo_dismissal(dismissal_id: int, db: Session = Depends(get_db)):
+    d = db.get(DuplicateDismissal, dismissal_id)
+    if d:
+        db.delete(d)
+        db.commit()
+    return HTMLResponse("")
+
+
+def _default_keep(a: GroceryItem, b: GroceryItem) -> tuple[GroceryItem, GroceryItem]:
+    """Pick which item to keep by default: the more established one."""
+    def weight(i: GroceryItem):
+        return (len(i.preferred_products), len(i.aliases), -i.id)
+    return (a, b) if weight(a) >= weight(b) else (b, a)
+
+
+@router.get("/merge")
+async def merge_page(
     request: Request,
-    source_id: int = Form(...),
-    target_id: int = Form(...),
+    a: str = Query(...),
+    b: str | None = Query(None),
+    next: str | None = Query(None),
     db: Session = Depends(get_db),
 ):
-    """Merge source grocery item into target: move aliases and products, delete source."""
-    if source_id == target_id:
-        return HTMLResponse("Cannot merge an item with itself", status_code=400)
+    """Side-by-side merge preview with an editable combined product ranking."""
+    item_a = _resolve_item(db, a)
+    item_b = _resolve_item(db, b)
+    error = None
+    if not item_a:
+        error = f'Could not find grocery item "{a}".'
+    elif not b:
+        error = "Pick an item to merge with."
+    elif not item_b:
+        error = f'Could not find a grocery item or alias named "{b}".'
+    elif item_a.id == item_b.id:
+        error = f'"{b}" is already part of "{item_a.name}".'
+    if error:
+        return templates.TemplateResponse(
+            "merge.html",
+            {"request": request, "error": error, "next": _safe_next(next)},
+            status_code=400,
+        )
 
-    source = db.get(GroceryItem, source_id)
-    target = db.get(GroceryItem, target_id)
+    keep, other = _default_keep(item_a, item_b)
+    # product key -> every rank it holds in that item (an item can list the
+    # same Instacart product twice, e.g. after Instacart renamed it)
+    a_ranks: dict[str, list[int]] = {}
+    b_ranks: dict[str, list[int]] = {}
+    for p in keep.preferred_products:
+        a_ranks.setdefault(product_key(p.product_url, p.product_name), []).append(p.rank)
+    for p in other.preferred_products:
+        b_ranks.setdefault(product_key(p.product_url, p.product_name), []).append(p.rank)
 
-    if not source or not target:
-        return HTMLResponse("Item not found", status_code=404)
+    def richness(p: PreferredProduct) -> int:
+        return sum(1 for v in (p.image_url, p.size, p.brand) if v)
 
-    # Move aliases (skip duplicates)
-    for alias in source.aliases:
-        existing = db.query(Alias).filter(Alias.alias == alias.alias, Alias.grocery_item_id == target_id).first()
-        if not existing:
-            alias.grocery_item_id = target_id
-        else:
-            db.delete(alias)
+    # One row per distinct product; when both items have it, use the copy with more data
+    by_key: dict[str, PreferredProduct] = {}
+    for p in default_merge_order(keep, other):
+        by_key[product_key(p.product_url, p.product_name)] = p
+    for p in list(keep.preferred_products) + list(other.preferred_products):
+        k = product_key(p.product_url, p.product_name)
+        if richness(p) > richness(by_key[k]):
+            by_key[k] = p
+    rows = [
+        {"product": p, "key": k, "a_ranks": a_ranks.get(k, []), "b_ranks": b_ranks.get(k, [])}
+        for k, p in by_key.items()
+    ]
+    key_by_id = {
+        p.id: product_key(p.product_url, p.product_name)
+        for p in list(keep.preferred_products) + list(other.preferred_products)
+    }
+    shared_count = sum(1 for r in rows if r["a_ranks"] and r["b_ranks"])
+    repeat_count = sum(1 for r in rows if len(r["a_ranks"]) > 1 or len(r["b_ranks"]) > 1)
 
-    # Get max rank on target
-    max_rank = (
-        db.query(PreferredProduct.rank)
-        .filter(PreferredProduct.grocery_item_id == target_id)
-        .order_by(PreferredProduct.rank.desc())
-        .first()
+    aliases = sorted({x.alias for x in keep.aliases} | {x.alias for x in other.aliases} | {keep.name, other.name})
+
+    return templates.TemplateResponse(
+        "merge.html",
+        {
+            "request": request,
+            "a": keep,
+            "b": other,
+            "rows": rows,
+            "key_by_id": key_by_id,
+            "shared_count": shared_count,
+            "repeat_count": repeat_count,
+            "aliases": aliases,
+            "next": _safe_next(next),
+        },
     )
-    next_rank = (max_rank[0] + 1) if max_rank else 1
 
-    # Move products
-    for product in source.preferred_products:
-        product.grocery_item_id = target_id
-        product.rank = next_rank
-        next_rank += 1
 
-    db.delete(source)
-    db.commit()
-
-    return HTMLResponse(_render_all_items(request, db))
+@router.post("/merge")
+async def do_merge(
+    keep_id: int = Form(...),
+    remove_id: int = Form(...),
+    product_order: str = Form(""),
+    next: str = Form("/preferences/"),
+    db: Session = Depends(get_db),
+):
+    try:
+        order = [int(x) for x in product_order.split(",") if x.strip()]
+        keep = merge_grocery_items(db, keep_id, remove_id, order)
+        db.commit()
+    except (MergeError, ValueError) as e:
+        db.rollback()
+        return HTMLResponse(f'<div class="status-message status-error">Merge failed: {html.escape(str(e))}</div>', status_code=400)
+    dest = _safe_next(next)
+    if dest.rstrip("/") == "/preferences":
+        dest = f"/preferences/?merged={keep.id}#pref-{keep.id}"
+    return RedirectResponse(dest, status_code=303)

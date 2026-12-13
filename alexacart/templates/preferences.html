@@ -26,7 +26,21 @@
         Refresh Product Data
     </button>
     <span id="backfill-spinner" class="htmx-indicator">Refreshing...</span>
+    {% if duplicate_count %}
+    <a href="/preferences/duplicates" class="btn btn-outline dup-link">
+        Review possible duplicates <span class="count-pill">{{ duplicate_count }}</span>
+    </a>
+    {% endif %}
 </div>
+
+<div class="pref-filter-bar">
+    <input type="search" id="pref-filter" placeholder="Filter by name, alias, or product&hellip;" autocomplete="off">
+    <span id="pref-filter-count" class="muted"></span>
+</div>
+
+<datalist id="all-items-datalist">
+    {% for it in items %}<option value="{{ it.name }}">{% endfor %}
+</datalist>
 
 <form id="add-item-form" class="hidden card" hx-post="/preferences/items" hx-target="#items-list" hx-swap="innerHTML" hx-on::after-request="if(event.detail.successful) this.reset()">
     <h3>New Grocery Item</h3>
@@ -48,4 +62,31 @@
     </div>
     {% endif %}
 </div>
+<script>
+(function() {
+    var input = document.getElementById('pref-filter');
+    var countEl = document.getElementById('pref-filter-count');
+    function apply() {
+        var q = input.value.trim().toLowerCase();
+        var cards = document.querySelectorAll('#items-list .preference-card');
+        var shown = 0;
+        cards.forEach(function(c) {
+            var hit = !q || (c.dataset.search || '').indexOf(q) !== -1;
+            c.classList.toggle('hidden', !hit);
+            if (hit) shown++;
+        });
+        countEl.textContent = q ? shown + ' of ' + cards.length + ' items' : cards.length + ' items';
+    }
+    input.addEventListener('input', apply);
+    document.body.addEventListener('htmx:afterSwap', apply);
+    apply();
+    {% if merged_id %}
+    var merged = document.getElementById('pref-{{ merged_id | int }}');
+    if (merged) {
+        merged.classList.add('just-merged');
+        merged.scrollIntoView({block: 'center'});
+    }
+    {% endif %}
+})();
+</script>
 {% endblock %}

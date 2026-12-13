@@ -1,0 +1,275 @@
+{% extends "base.html" %}
+
+{% block title %}AlexaCart - Merge Items{% endblock %}
+
+{% block content %}
+<div class="page-header">
+    <h1>Merge Grocery Items</h1>
+    <p>Combine two items into one. Nothing changes until you click <strong>Merge</strong>.</p>
+</div>
+
+{% if error %}
+<div class="status-message status-error">{{ error }}</div>
+<p><a href="{{ next }}" class="product-link">&larr; Back</a></p>
+{% else %}
+
+{% macro before_column(item, letter) %}
+<div class="card merge-before merge-before-{{ letter | lower }}">
+    <h3><span class="origin origin-{{ letter | lower }}">{{ letter }}</span> {{ item.name }}</h3>
+    {% set extra_aliases = item.aliases | map(attribute='alias') | reject('equalto', item.name) | list %}
+    <div class="muted merge-aliases">
+        {% if extra_aliases %}aka {{ extra_aliases | join(', ') }}{% else %}No other aliases{% endif %}
+    </div>
+    {% if item.preferred_products %}
+    <ol class="merge-list merge-list-static">
+        {% for p in item.preferred_products %}
+        <li class="merge-row" data-key="{{ key_by_id[p.id] }}">
+            <span class="mini-rank">{{ p.rank }}</span>
+            {% if p.image_url %}<img src="{{ p.image_url }}" alt="" class="mini-thumb">{% endif %}
+            <span class="merge-row-text">
+                <span class="dup-product-name">{{ p.product_name }}</span>
+                {% if p.size %}<span class="size">{{ p.size }}</span>{% endif %}
+            </span>
+        </li>
+        {% endfor %}
+    </ol>
+    {% else %}
+    <p class="muted">No preferred products</p>
+    {% endif %}
+</div>
+{% endmacro %}
+
+<form id="merge-form" method="post" action="/preferences/merge">
+    <input type="hidden" name="keep_id" id="keep_id" value="{{ a.id }}">
+    <input type="hidden" name="remove_id" id="remove_id" value="{{ b.id }}">
+    {# Pre-filled with the default order so a JS failure can never drop products; JS overwrites on submit #}
+    <input type="hidden" name="product_order" id="product_order" value="{{ rows | map(attribute='product') | map(attribute='id') | join(',') }}">
+    <input type="hidden" name="next" value="{{ next }}">
+
+    <h2 class="merge-step">1. Current state</h2>
+    <div class="merge-before-grid">
+        {{ before_column(a, 'A') }}
+        {{ before_column(b, 'B') }}
+    </div>
+
+    <h2 class="merge-step">2. Merged result</h2>
+    <div class="card">
+        <div class="pref-section merge-section-first">
+            <h4>Name</h4>
+            <label class="merge-name-option">
+                <input type="radio" name="keep_choice" value="A" checked
+                       data-keep="{{ a.id }}" data-remove="{{ b.id }}">
+                <span class="origin origin-a">A</span> <strong>{{ a.name }}</strong>
+            </label>
+            <label class="merge-name-option">
+                <input type="radio" name="keep_choice" value="B"
+                       data-keep="{{ b.id }}" data-remove="{{ a.id }}">
+                <span class="origin origin-b">B</span> <strong>{{ b.name }}</strong>
+            </label>
+            <p class="muted">The other name becomes an alias, so Alexa list entries using either name still match.</p>
+        </div>
+
+        <div class="pref-section">
+            <h4>Aliases ({{ aliases | length }})</h4>
+            <div class="alias-list">
+                {% for al in aliases %}<span class="alias-tag">{{ al }}</span>{% endfor %}
+            </div>
+        </div>
+
+        <div class="pref-section">
+            <h4>Preferred products, in order</h4>
+            <div class="merge-presets">
+                <span class="muted">Start from:</span>
+                <button type="button" class="btn btn-xs btn-outline" data-preset="A">A's order, then B's</button>
+                <button type="button" class="btn btn-xs btn-outline" data-preset="B">B's order, then A's</button>
+                <button type="button" class="btn btn-xs btn-outline" data-preset="interleave">Alternate A / B</button>
+            </div>
+            {% if shared_count %}
+            <p class="muted">{{ shared_count }} product{{ 's' if shared_count != 1 }} appear{{ 's' if shared_count == 1 }} in both items and {{ 'is' if shared_count == 1 else 'are' }} listed once.</p>
+            {% endif %}
+            {% if repeat_count %}
+            <p class="muted">{{ repeat_count }} product{{ 's' if repeat_count != 1 }} {{ 'was' if repeat_count == 1 else 'were' }} saved more than once under the same item (same Instacart product, possibly with an older name) and {{ 'is' if repeat_count == 1 else 'are' }} listed once.</p>
+            {% endif %}
+            <p class="muted">Drag rows or use the arrows to reorder. Hover a product to see where it was before.</p>
+
+            <ol class="merge-list" id="merge-order">
+                {% for r in rows %}
+                {% set p = r.product %}
+                <li class="merge-row" draggable="true"
+                    data-pid="{{ p.id }}" data-key="{{ r.key }}"
+                    data-a-rank="{{ r.a_ranks | min if r.a_ranks else '' }}" data-b-rank="{{ r.b_ranks | min if r.b_ranks else '' }}">
+                    <span class="drag-handle" title="Drag to reorder">&#8942;&#8942;</span>
+                    <span class="rank-badge merge-rank">{{ loop.index }}</span>
+                    {% if p.image_url %}<img src="{{ p.image_url }}" alt="" class="mini-thumb">{% endif %}
+                    <span class="merge-row-text">
+                        <span class="dup-product-name">{{ p.product_name }}</span>
+                        {% if p.size %}<span class="size">{{ p.size }}</span>{% endif %}
+                        {% if p.product_url %}<a href="{{ p.product_url }}" target="_blank" class="product-link">link</a>{% endif %}
+                    </span>
+                    <span class="merge-origins">
+                        {% if r.a_ranks %}<span class="origin origin-a" title="Was #{{ r.a_ranks | join(', #') }} in A">A #{{ r.a_ranks | join(', #') }}</span>{% endif %}
+                        {% if r.b_ranks %}<span class="origin origin-b" title="Was #{{ r.b_ranks | join(', #') }} in B">B #{{ r.b_ranks | join(', #') }}</span>{% endif %}
+                    </span>
+                    <span class="merge-row-controls">
+                        <button type="button" class="btn btn-xs btn-outline" data-move="up" title="Move up">&uarr;</button>
+                        <button type="button" class="btn btn-xs btn-outline" data-move="down" title="Move down">&darr;</button>
+                        <button type="button" class="btn btn-xs btn-outline merge-remove" data-move="remove" title="Don't keep this product">&times;</button>
+                        <button type="button" class="btn btn-xs btn-outline merge-restore" data-move="restore" title="Keep this product">Restore</button>
+                    </span>
+                </li>
+                {% endfor %}
+            </ol>
+            {% if not rows %}<p class="muted">Neither item has preferred products.</p>{% endif %}
+
+            <div id="merge-removed-wrap" class="hidden">
+                <h4 class="merge-removed-title">Will be removed</h4>
+                <ol class="merge-list merge-removed" id="merge-removed"></ol>
+            </div>
+        </div>
+    </div>
+
+    <div class="merge-submit">
+        <p id="merge-summary" class="merge-summary"></p>
+        <div>
+            <a href="{{ next }}" class="btn btn-outline">Cancel</a>
+            <button type="submit" class="btn btn-primary btn-lg">Merge</button>
+        </div>
+    </div>
+</form>
+
+<script>
+(function() {
+    var form = document.getElementById('merge-form');
+    var list = document.getElementById('merge-order');
+    var removed = document.getElementById('merge-removed');
+    var removedWrap = document.getElementById('merge-removed-wrap');
+    var summary = document.getElementById('merge-summary');
+    var names = {A: {{ a.name | tojson }}, B: {{ b.name | tojson }}};
+    var dirty = false;
+
+    function rows(container) { return Array.prototype.slice.call(container.children); }
+    function rank(li, letter) {
+        var v = li.dataset[letter === 'A' ? 'aRank' : 'bRank'];
+        return v ? parseInt(v, 10) : null;
+    }
+    function keepLetter() { return form.querySelector('input[name="keep_choice"]:checked').value; }
+
+    function refresh() {
+        rows(list).forEach(function(li, i) {
+            li.querySelector('.merge-rank').textContent = i + 1;
+        });
+        removedWrap.classList.toggle('hidden', removed.children.length === 0);
+        var k = keepLetter(), r = k === 'A' ? 'B' : 'A';
+        var n = list.children.length, d = removed.children.length;
+        summary.textContent = '"' + names[r] + '" will be merged into "' + names[k] + '" with '
+            + n + ' preferred product' + (n === 1 ? '' : 's')
+            + (d ? ', and ' + d + ' product' + (d === 1 ? '' : 's') + ' removed.' : '.');
+    }
+
+    function byLetterFirst(letter) {
+        var other = letter === 'A' ? 'B' : 'A';
+        var big = 1e9;
+        var all = rows(list);
+        all.sort(function(x, y) {
+            var xa = rank(x, letter), ya = rank(y, letter);
+            if ((xa === null) !== (ya === null)) return xa === null ? 1 : -1;
+            if (xa !== null && xa !== ya) return xa - ya;
+            return (rank(x, other) || big) - (rank(y, other) || big);
+        });
+        all.forEach(function(li) { list.appendChild(li); });
+    }
+
+    function interleave() {
+        var all = rows(list);
+        var byA = all.filter(function(li) { return rank(li, 'A') !== null; })
+                     .sort(function(x, y) { return rank(x, 'A') - rank(y, 'A'); });
+        var byB = all.filter(function(li) { return rank(li, 'B') !== null; })
+                     .sort(function(x, y) { return rank(x, 'B') - rank(y, 'B'); });
+        var first = keepLetter() === 'A' ? [byA, byB] : [byB, byA];
+        var out = [], seen = new Set(), i = 0;
+        while (out.length < all.length) {
+            [first[0][i], first[1][i]].forEach(function(li) {
+                if (li && !seen.has(li)) { seen.add(li); out.push(li); }
+            });
+            i++;
+        }
+        out.forEach(function(li) { list.appendChild(li); });
+    }
+
+    function applyPreset(name) {
+        if (name === 'interleave') interleave(); else byLetterFirst(name);
+        refresh();
+    }
+
+    form.querySelectorAll('[data-preset]').forEach(function(btn) {
+        btn.addEventListener('click', function() { applyPreset(btn.dataset.preset); dirty = true; });
+    });
+
+    form.querySelectorAll('input[name="keep_choice"]').forEach(function(radio) {
+        radio.addEventListener('change', function() {
+            document.getElementById('keep_id').value = radio.dataset.keep;
+            document.getElementById('remove_id').value = radio.dataset.remove;
+            // Until the user customizes the order, follow the kept item's ranking
+            if (!dirty) byLetterFirst(radio.value);
+            refresh();
+        });
+    });
+
+    form.addEventListener('click', function(e) {
+        var btn = e.target.closest('[data-move]');
+        if (!btn) return;
+        var li = btn.closest('.merge-row');
+        var action = btn.dataset.move;
+        if (action === 'up' && li.previousElementSibling) list.insertBefore(li, li.previousElementSibling);
+        else if (action === 'down' && li.nextElementSibling) list.insertBefore(li.nextElementSibling, li);
+        else if (action === 'remove') removed.appendChild(li);
+        else if (action === 'restore') list.appendChild(li);
+        dirty = true;
+        refresh();
+    });
+
+    // Drag-and-drop reordering
+    var dragging = null;
+    list.addEventListener('dragstart', function(e) {
+        dragging = e.target.closest('.merge-row');
+        if (!dragging) return;
+        dragging.classList.add('dragging');
+        e.dataTransfer.effectAllowed = 'move';
+    });
+    list.addEventListener('dragend', function() {
+        if (dragging) dragging.classList.remove('dragging');
+        dragging = null;
+        dirty = true;
+        refresh();
+    });
+    list.addEventListener('dragover', function(e) {
+        if (!dragging) return;
+        e.preventDefault();
+        var target = e.target.closest('.merge-row');
+        if (!target || target === dragging || target.parentNode !== list) return;
+        var rect = target.getBoundingClientRect();
+        var after = e.clientY > rect.top + rect.height / 2;
+        list.insertBefore(dragging, after ? target.nextSibling : target);
+    });
+
+    // Hovering a merged row highlights where that product was before (and vice versa)
+    function highlight(key, on) {
+        document.querySelectorAll('.merge-row[data-key="' + CSS.escape(key) + '"]').forEach(function(el) {
+            el.classList.toggle('linked', on);
+        });
+    }
+    document.querySelectorAll('.merge-row[data-key]').forEach(function(li) {
+        li.addEventListener('mouseenter', function() { highlight(li.dataset.key, true); });
+        li.addEventListener('mouseleave', function() { highlight(li.dataset.key, false); });
+    });
+
+    form.addEventListener('submit', function() {
+        document.getElementById('product_order').value =
+            rows(list).map(function(li) { return li.dataset.pid; }).join(',');
+    });
+
+    refresh();
+})();
+</script>
+{% endif %}
+{% endblock %}

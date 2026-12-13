@@ -1,0 +1,83 @@
+{% extends "base.html" %}
+
+{% block title %}AlexaCart - Possible Duplicates{% endblock %}
+
+{% macro item_summary(item) %}
+<div class="dup-item">
+    <div class="dup-item-name">{{ item.name }}</div>
+    {% set extra_aliases = item.aliases | map(attribute='alias') | reject('equalto', item.name) | list %}
+    {% if extra_aliases %}
+    <div class="dup-item-aliases muted">aka {{ extra_aliases | join(', ') }}</div>
+    {% endif %}
+    {% if item.preferred_products %}
+    <ol class="dup-products">
+        {% for p in item.preferred_products %}
+        <li>
+            <span class="mini-rank">{{ p.rank }}</span>
+            {% if p.image_url %}<img src="{{ p.image_url }}" alt="" class="mini-thumb">{% endif %}
+            <span class="dup-product-name">{{ p.product_name }}</span>
+            {% if p.size %}<span class="size">{{ p.size }}</span>{% endif %}
+        </li>
+        {% endfor %}
+    </ol>
+    {% else %}
+    <div class="muted">No preferred products</div>
+    {% endif %}
+</div>
+{% endmacro %}
+
+{% block content %}
+<div class="page-header">
+    <h1>Possible Duplicates</h1>
+    <p>Grocery items that look like the same thing. Merge them, or mark them as not duplicates so they stop showing up here.</p>
+</div>
+
+<p><a href="/preferences/" class="product-link">&larr; Back to preferences</a></p>
+
+{% if candidates %}
+<div id="dup-list">
+    {% for c in candidates %}
+    <div class="card dup-card" id="dup-{{ c.item_a.id }}-{{ c.item_b.id }}">
+        <div class="dup-card-header">
+            <span class="badge {{ 'badge-substituted' if c.score >= 3 else 'badge-new' }}">{{ 'Likely' if c.score >= 3 else 'Possible' }}</span>
+            <span class="dup-reasons">{{ c.reasons | join(' · ') }}</span>
+        </div>
+        <div class="dup-pair">
+            {{ item_summary(c.item_a) }}
+            {{ item_summary(c.item_b) }}
+        </div>
+        <div class="dup-actions">
+            <a class="btn btn-sm btn-primary"
+               href="/preferences/merge?a={{ c.item_a.id }}&b={{ c.item_b.id }}&next=/preferences/duplicates">Merge&hellip;</a>
+            <button class="btn btn-sm btn-outline"
+                    hx-post="/preferences/duplicates/dismiss"
+                    hx-vals='{"a_id": {{ c.item_a.id }}, "b_id": {{ c.item_b.id }}}'
+                    hx-target="#dup-{{ c.item_a.id }}-{{ c.item_b.id }}"
+                    hx-swap="outerHTML">Not duplicates</button>
+        </div>
+    </div>
+    {% endfor %}
+</div>
+{% else %}
+<div class="empty-state">
+    <p>No possible duplicates found. Nice and tidy.</p>
+</div>
+{% endif %}
+
+{% if dismissed %}
+<details class="dismissed-section">
+    <summary>Marked as not duplicates ({{ dismissed | length }})</summary>
+    <ul class="dismissed-list">
+        {% for d in dismissed %}
+        <li id="dismissal-{{ d.id }}">
+            <span>{{ d.a }} &ne; {{ d.b }}</span>
+            <button class="btn btn-xs btn-outline"
+                    hx-delete="/preferences/duplicates/dismissals/{{ d.id }}"
+                    hx-target="#dismissal-{{ d.id }}"
+                    hx-swap="outerHTML">Undo</button>
+        </li>
+        {% endfor %}
+    </ul>
+</details>
+{% endif %}
+{% endblock %}

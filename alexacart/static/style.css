@@ -651,6 +651,10 @@ main {
 }
 
 /* Product options (review page) */
+.review-table td {
+    vertical-align: top;
+}
+
 .product-cell {
     min-width: 300px;
 }

@@ -427,6 +427,7 @@ async def _auto_checkoff_alexa(alexa_client, proposal: ProposalItem):
         )
         extra_ok = await alexa_client.mark_complete(extra_item)
         if not extra_ok:
+            checked_off = False
             logger.warning("Could not check off duplicate '%s' on Alexa list", extra["text"])
 
     return checked_off
@@ -823,6 +824,64 @@ async def _research_row(session: OrderSession, proposal: ProposalItem) -> None:
     _attach_similar_items([proposal])
 
 
+def _parse_quantity(value) -> int:
+    try:
+        return max(1, int(value))
+    except (TypeError, ValueError):
+        return 1
+
+
+def _find_fold_target(
+    session: OrderSession, proposal: ProposalItem, grocery_item_id: int, form,
+) -> ProposalItem | None:
+    """
+    Another row in this order that already covers grocery_item_id.
+
+    Only rows that will actually be ordered qualify: folding into a skipped or
+    product-less row would silently drop the linked item from the order.
+    """
+    if session.commit_queue is not None:  # commit already started
+        return None
+    for other in session.proposals:
+        if other is proposal or other.grocery_item_id != grocery_item_id:
+            continue
+        prefix = f"items[{other.index}]"
+        if form.get(f"{prefix}[item_id]") and form.get(f"{prefix}[skip]") != "1":
+            return other
+    return None
+
+
+def _fold_row(
+    request: Request, session: OrderSession, proposal: ProposalItem, target: ProposalItem, form,
+) -> HTMLResponse:
+    """
+    Move a row's Alexa items onto another row and drop it from the order.
+
+    The target row isn't re-rendered, so the product picked there is kept; only
+    its Alexa text list (and quantity, if the folded row's was larger) is updated.
+    """
+    target.extra_alexa_items.append({
+        "item_id": proposal.alexa_item_id,
+        "text": proposal.alexa_text,
+        "list_id": proposal.alexa_list_id,
+        "version": proposal.alexa_item_version,
+        "_raw": proposal._raw_alexa_item,
+    })
+    target.extra_alexa_items.extend(proposal.extra_alexa_items)
+    session.proposals.remove(proposal)
+
+    quantity = _parse_quantity(form.get(f"items[{proposal.index}][quantity]"))
+    target_quantity = _parse_quantity(form.get(f"items[{target.index}][quantity]"))
+    return HTMLResponse(
+        templates.get_template("partials/review_row_folded.html").render({
+            "request": request,
+            "folded": proposal,
+            "item": target,
+            "new_quantity": quantity if quantity > target_quantity else None,
+        })
+    )
+
+
 def _render_row(request: Request, proposal: ProposalItem) -> HTMLResponse:
     return HTMLResponse(
         templates.get_template("partials/review_row.html").render(
@@ -849,7 +908,9 @@ async def link_row_to_item(
     """
     "Same thing": make this row's Alexa text(s) aliases of an existing grocery
     item, then re-search the row so it uses that item's saved preferences.
+    If that item already has a row in this order, fold this row into it instead.
     """
+    form = await request.form()
     session = _sessions.get(session_id)
     proposal = _find_proposal(session, index) if session else None
     if not proposal:
@@ -859,13 +920,20 @@ async def link_row_to_item(
         if not db.get(GroceryItem, grocery_item_id):
             return _row_error(index, "That saved item no longer exists.")
         texts = [proposal.alexa_text] + [e["text"] for e in proposal.extra_alexa_items]
+        all_linked = True
         for text in texts:
             try:
                 add_alias(db, grocery_item_id, text)
             except ValueError:
                 # Already an alias of a different item; leave it alone
+                all_linked = False
                 logger.info("Not re-pointing alias '%s': belongs to another item", text)
         db.commit()
+
+    # No awaits between picking the target and folding, so concurrent requests can't interleave
+    target = _find_fold_target(session, proposal, grocery_item_id, form) if all_linked else None
+    if target:
+        return _fold_row(request, session, proposal, target, form)
 
     try:
         await _research_row(session, proposal)
@@ -1049,11 +1117,42 @@ def _resolve_grocery_item_id(grocery_item_id: str, alexa_text: str) -> str:
     return ""
 
 
+class _CartAdds:
+    """
+    Adds each distinct Instacart product to the cart once per commit.
+
+    Instacart rejects concurrent adds of the same product (cartItemNotUnique),
+    so rows that share one await a single add. Its quantity is the largest of
+    the rows' rather than the sum: they're usually one request worded two ways.
+    """
+
+    def __init__(self, client, items_data: dict):
+        self._client = client
+        self._rows: dict[str, list[dict]] = {}
+        self._tasks: dict[str, asyncio.Task] = {}
+        for _, data in sorted(items_data.items()):
+            if data.get("skip") != "1" and data.get("product_name") and data.get("item_id"):
+                self._rows.setdefault(data["item_id"], []).append(data)
+
+    async def add(self, item_id: str) -> bool:
+        if item_id not in self._tasks:
+            quantity = max(_parse_quantity(d.get("quantity")) for d in self._rows[item_id])
+            self._tasks[item_id] = asyncio.create_task(
+                self._client.add_to_cart(item_id, quantity=quantity)
+            )
+        return await self._tasks[item_id]
+
+    def shared_with(self, data: dict) -> str | None:
+        """Alexa text of the first row with this product, if that's a different row."""
+        first = self._rows[data["item_id"]][0]
+        return None if first is data else first.get("alexa_text", "")
+
+
 async def _commit_single_item(
     session: OrderSession,
     idx: int,
     data: dict,
-    client,
+    cart: _CartAdds,
     alexa_client,
     q: asyncio.Queue,
     total: int,
@@ -1102,8 +1201,7 @@ async def _commit_single_item(
                 break
 
         product_url = data.get("product_url", "")
-        quantity = int(data.get("quantity") or 1)
-        added = await client.add_to_cart(item_id, quantity=quantity)
+        added = await cart.add(item_id)
         checked_off = True
 
         if added and proposal:
@@ -1146,6 +1244,8 @@ async def _commit_single_item(
             reason = "Failed to add to cart"
         elif not checked_off:
             reason = "Added but could not check off Alexa list"
+        elif shared_with := cart.shared_with(data):
+            reason = f'Same product as "{shared_with}" (added once)'
 
         result = {
             "text": alexa_text,
@@ -1190,6 +1290,7 @@ async def _run_commit(session: OrderSession):
     q = session.commit_queue
     total = sum(1 for d in session.commit_items_data.values() if d.get("skip") != "1")
     commit_counter = [0]  # mutable counter shared across parallel tasks
+    cart = _CartAdds(client, session.commit_items_data)
 
     try:
         logger.info("Committing %d items via Instacart API", len(session.commit_items_data))
@@ -1198,7 +1299,7 @@ async def _run_commit(session: OrderSession):
         results = await asyncio.gather(
             *[
                 _commit_single_item(
-                    session, idx, data, client, alexa_client, q, total, commit_counter,
+                    session, idx, data, cart, alexa_client, q, total, commit_counter,
                 )
                 for idx, data in sorted(session.commit_items_data.items())
             ],

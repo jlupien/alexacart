@@ -3,12 +3,7 @@
     data-similar-ids="{{ item.similar_items | map(attribute='id') | join(',') }}">
     <td class="alexa-text">
         <a href="https://www.instacart.com/store/{{ instacart_store | lower }}/search/{{ item.alexa_text | urlencode }}" target="_blank">{{ item.alexa_text }}</a>
-        {% if item.extra_alexa_items %}
-        <span class="dedup-extras">
-            {% for extra in item.extra_alexa_items %}<span class="dedup-extra-item">{{ extra.text }}</span>
-            {% endfor %}
-        </span>
-        {% endif %}
+        <span id="extras-{{ item.index }}">{% include "partials/alexa_extras.html" %}</span>
         {% if item.similar_items %}
         <div class="similar-box">
             <div class="similar-title">
@@ -192,7 +187,7 @@
         </div>
     </td>
     <td class="qty-cell">
-        <input type="number" name="items[{{ item.index }}][quantity]" value="1" min="1" max="99" class="qty-input">
+        <input type="number" id="qty-{{ item.index }}" name="items[{{ item.index }}][quantity]" value="1" min="1" max="99" class="qty-input">
     </td>
     <td class="status">
         <div id="status-{{ item.index }}">

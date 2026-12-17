@@ -166,3 +166,158 @@ def test_merge_page_shows_other_saved_names(app_client, seeded):
     html = app_client.get(f"/preferences/merge?a={a_id}&b={b_id}").text
     assert "Also saved as &ldquo;Core Power Chocolate Milk Shake&rdquo;" in html
     assert "saved in both items" in html
+
+
+def _form(session, **overrides):
+    """What the review form posts for every row (htmx sends the whole form on row actions)."""
+    data = {"session_id": session.session_id}
+    for p in session.proposals:
+        fields = {"alexa_text": p.alexa_text, "product_name": p.product_name or "",
+                  "product_url": p.product_url or "", "item_id": p.item_id or "",
+                  "grocery_item_id": p.grocery_item_id or "", "skip": "", "quantity": "1"}
+        fields.update(overrides.get(f"row{p.index}", {}))
+        data.update({f"items[{p.index}][{k}]": str(v) for k, v in fields.items()})
+    return data
+
+
+def _linkable_session():
+    s = _make_session(["lucky charms", "bananas", "lucky charm"])
+    for p in s.proposals:
+        p.alexa_item_id = f"alexa-{p.index}"
+        p._raw_alexa_item = {"id": p.alexa_item_id, "value": p.alexa_text}
+    return s
+
+
+def _link(app_client, seeded, session, **overrides):
+    return app_client.post(
+        "/order/rows/2/link", data={**_form(session, **overrides), "grocery_item_id": seeded["charms"]},
+    )
+
+
+def test_link_folds_into_existing_row(app_client, seeded):
+    s = _linkable_session()
+    r = _link(app_client, seeded, s, row2={"quantity": "3"})
+    assert r.status_code == 200
+    assert 'id="row-2"' not in r.text
+    assert 'id="extras-0" hx-swap-oob="true"' in r.text
+    assert 'id="qty-0"' in r.text and 'value="3"' in r.text
+    assert [p.index for p in s.proposals] == [0, 1]
+    extra = s.proposals[0].extra_alexa_items[0]
+    assert extra["item_id"] == "alexa-2" and extra["_raw"]["id"] == "alexa-2"
+    # A page reload shows the folded state too
+    html = app_client.get(f"/order/review/{s.session_id}").text
+    assert 'id="row-2"' not in html and "lucky charm</span>" in html
+
+
+def test_link_fold_keeps_larger_existing_quantity(app_client, seeded):
+    s = _linkable_session()
+    r = _link(app_client, seeded, s, row0={"quantity": "4"}, row2={"quantity": "2"})
+    assert len(s.proposals) == 2
+    assert 'id="qty-0"' not in r.text
+
+
+@pytest.mark.parametrize("row0", [{"skip": "1"}, {"item_id": ""}])
+def test_link_does_not_fold_into_row_that_wont_be_ordered(app_client, seeded, row0):
+    s = _linkable_session()
+    r = _link(app_client, seeded, s, row0=row0)
+    assert 'id="row-2"' in r.text
+    assert len(s.proposals) == 3
+
+
+class FakeCart(FakeInstacart):
+    def __init__(self, ok=True):
+        self.ok, self.adds = ok, []
+
+    async def add_to_cart(self, item_id, quantity=1):
+        self.adds.append((item_id, quantity))
+        await asyncio.sleep(0.01)
+        return self.ok
+
+
+def _commit(monkeypatch, session, cart, fail_checkoff=(), **overrides):
+    """Run a commit with fakes; returns (checked-off Alexa IDs, queue events)."""
+    import re
+
+    from alexacart.alexa import client as alexa
+    from alexacart.routes import order
+
+    checked = []
+
+    class FakeAlexa:
+        def __init__(self, **kwargs):
+            pass
+
+        async def mark_complete(self, item):
+            if item.item_id in fail_checkoff:
+                return False
+            checked.append(item.item_id)
+            return True
+
+        async def close(self):
+            pass
+
+    monkeypatch.setattr(alexa, "AlexaClient", FakeAlexa)
+    monkeypatch.setattr(settings, "skip_alexa_checkoff", False)
+    items: dict = {}
+    for key, value in _form(session, **overrides).items():
+        if m := re.match(r"items\[(\d+)\]\[(\w+)\]", key):
+            items.setdefault(int(m[1]), {})[m[2]] = value
+    session.commit_items_data = items
+    session.instacart_client = cart
+
+    async def run():
+        session.commit_queue = asyncio.Queue()
+        await order._run_commit(session)
+        return [session.commit_queue.get_nowait() for _ in range(session.commit_queue.qsize())]
+
+    events = asyncio.run(run())
+    return sorted(checked), events
+
+
+def test_commit_adds_shared_product_once(monkeypatch, seeded):
+    s = _linkable_session()
+    same = {"item_id": s.proposals[0].item_id}
+    cart = FakeCart()
+    checked, events = _commit(
+        monkeypatch, s, cart, row0={"quantity": "2"}, row2={**same, "quantity": "3"},
+    )
+    assert sorted(cart.adds) == [("items_1-200", 1), ("items_1-7", 3)]
+    assert checked == ["alexa-0", "alexa-1", "alexa-2"]
+    assert events[-1] == ("complete", 3, 0, 0, 3)
+    reasons = {e[1]: e[4] for e in events if e[0] == "done"}
+    assert reasons[0] == "" and "lucky charms" in reasons[2]
+
+
+def test_commit_skipped_row_does_not_share(monkeypatch, seeded):
+    s = _linkable_session()
+    cart = FakeCart()
+    checked, _ = _commit(
+        monkeypatch, s, cart, row0={"skip": "1", "quantity": "9"},
+        row2={"item_id": s.proposals[0].item_id},
+    )
+    assert ("items_1-7", 1) in cart.adds
+    assert checked == ["alexa-1", "alexa-2"]
+
+
+def test_commit_failed_add_checks_nothing_off(monkeypatch, seeded):
+    s = _linkable_session()
+    checked, events = _commit(
+        monkeypatch, s, FakeCart(ok=False), row2={"item_id": s.proposals[0].item_id},
+    )
+    assert checked == []
+    assert events[-1] == ("complete", 0, 0, 3, 3)
+
+
+def test_folded_row_checkoff(app_client, monkeypatch, seeded):
+    s = _linkable_session()
+    _link(app_client, seeded, s)
+    checked, _ = _commit(monkeypatch, s, FakeCart())
+    assert checked == ["alexa-0", "alexa-1", "alexa-2"]
+
+
+def test_failed_extra_checkoff_is_reported(app_client, monkeypatch, seeded):
+    s = _linkable_session()
+    _link(app_client, seeded, s)
+    _, events = _commit(monkeypatch, s, FakeCart(), fail_checkoff=("alexa-2",))
+    reasons = {e[1]: e[4] for e in events if e[0] == "done"}
+    assert "could not check off" in reasons[0]

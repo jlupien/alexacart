@@ -1,0 +1,10 @@
+{# Replaces a row that was folded into another row (`item`); updates that row out-of-band #}
+<tr class="folded-row">
+    <td colspan="4" class="muted">
+        &ldquo;{{ folded.alexa_text }}&rdquo; combined with <a href="#row-{{ item.index }}">{{ item.alexa_text }}</a>
+        <span id="extras-{{ item.index }}" hx-swap-oob="true">{% include "partials/alexa_extras.html" %}</span>
+        {% if new_quantity %}
+        <input type="number" id="qty-{{ item.index }}" name="items[{{ item.index }}][quantity]" value="{{ new_quantity }}" min="1" max="99" class="qty-input" hx-swap-oob="true">
+        {% endif %}
+    </td>
+</tr>

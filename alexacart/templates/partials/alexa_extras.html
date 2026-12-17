@@ -1,0 +1,6 @@
+{% if item.extra_alexa_items %}
+<span class="dedup-extras">
+    {% for extra in item.extra_alexa_items %}<span class="dedup-extra-item">{{ extra.text }}</span>
+    {% endfor %}
+</span>
+{% endif %}

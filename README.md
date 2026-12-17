@@ -156,11 +156,14 @@ schtasks /Delete /TN "AlexaCart" /F
    - **New item** rows (e.g. "lucky charm" when you have "lucky charms" saved, or whose top
      search result is a product you saved for another item): **Same thing — use its preferences**
      adds the Alexa text as an alias of that item and re-searches the row with its saved products,
-     so no new duplicate item is created.
+     so no new duplicate item is created. If that item already has a row in the order, the two
+     rows are combined: the existing row keeps its product choice and the larger quantity, and
+     both Alexa entries get checked off.
    - **Known item** rows that look like a duplicate of another saved item: **Merge…** opens the
      merge preview in a new tab; when you merge, the review page refreshes the affected rows.
    - **Not the same** dismisses the suggestion (permanently, for known items).
-5. Click "Add Remaining to Cart" — live progress updates show each item being added to your cart and checked off the Alexa list
+5. Click "Add Remaining to Cart" — live progress updates show each item being added to your cart and checked off the Alexa list.
+   Rows with the same Instacart product are added once, using the largest quantity, and each is checked off.
 
 ### Manage Preferences
 
